@@ -1,0 +1,331 @@
+// OpsFlow — Phase 1 database schema.
+// PostgreSQL + Prisma 6. Money uses Decimal(19,4). No mock data: every
+// row is created through the application or a real migration seed.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MembershipRole {
+  ADMIN
+  APPROVER
+  VIEWER
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  EXECUTED
+  REJECTED
+  CANCELLED
+}
+
+enum AuditClassification {
+  READ
+  SENSITIVE_WRITE
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  CONSUMED
+}
+
+enum ApiKeyScope {
+  inventory_read
+  quotes_read
+  purchase_orders_read
+  purchase_orders_draft
+  purchase_orders_execute
+}
+
+enum VendorStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum InventoryUnit {
+  EACH
+  KG
+  LITER
+  METER
+  BOX
+  PALLET
+}
+
+model Workspace {
+  id                    String          @id @default(cuid())
+  name                  String
+  slug                  String          @unique
+  stripeCustomerId      String?
+  spendingLimit         Decimal         @default(0) @db.Decimal(19, 4)
+  autoApprovalThreshold Decimal         @default(0) @db.Decimal(19, 4)
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  memberships           Membership[]
+  vendors               Vendor[]
+  inventoryItems        InventoryItem[]
+  purchaseOrders        PurchaseOrder[]
+  vendorQuotes          VendorQuote[]
+  apiKeys               ApiKey[]
+  agentAuditLogs        AgentAuditLog[]
+
+  @@index([slug])
+}
+
+model User {
+  id                      String          @id @default(cuid())
+  name                    String?
+  email                   String?         @unique
+  emailVerified           DateTime?
+  image                   String?
+  accounts                Account[]
+  sessions                Session[]
+  memberships             Membership[]
+  apiKeysCreated          ApiKey[]        @relation("ApiKeyCreatedBy")
+  purchaseOrdersRequested PurchaseOrder[] @relation("PurchaseOrderRequestedBy")
+  purchaseOrdersApproved  PurchaseOrder[] @relation("PurchaseOrderApprovedBy")
+  approvalTokensApproved  ApprovalToken[] @relation("ApprovalTokenApprovedBy")
+  agentAuditLogs          AgentAuditLog[]
+  createdAt               DateTime        @default(now())
+  updatedAt               DateTime        @updatedAt
+}
+
+// --- Auth.js (NextAuth v5) standard models ---
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model Membership {
+  id          String         @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        MembershipRole @default(VIEWER)
+  joinedAt    DateTime       @default(now())
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+  @@index([userId])
+}
+
+model Vendor {
+  id             String          @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name           String
+  contactName    String?
+  contactEmail   String?
+  phone          String?
+  portalUrl      String?
+  apiUrl         String?
+  paymentTerms   String?
+  currency       String          @default("USD")
+  trustScore     Int             @default(50)
+  status         VendorStatus    @default(ACTIVE)
+  inventoryItems InventoryItem[] @relation("PreferredVendor")
+  purchaseOrders PurchaseOrder[]
+  vendorQuotes   VendorQuote[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([workspaceId])
+  @@index([workspaceId, status])
+}
+
+model InventoryItem {
+  id                String                  @id @default(cuid())
+  workspaceId       String
+  workspace         Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sku               String
+  name              String
+  description       String?
+  currentStock      Int                     @default(0)
+  reorderThreshold  Int                     @default(0)
+  unit              InventoryUnit           @default(EACH)
+  preferredVendorId String?
+  preferredVendor   Vendor?                 @relation("PreferredVendor", fields: [preferredVendorId], references: [id], onDelete: SetNull)
+  unitPrice         Decimal                 @db.Decimal(19, 4)
+  currency          String                  @default("USD")
+  lastPriceAt       DateTime?
+  lineItems         PurchaseOrderLineItem[]
+  vendorQuotes      VendorQuote[]
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  @@unique([workspaceId, sku])
+  @@index([workspaceId])
+  @@index([workspaceId, currentStock, reorderThreshold])
+}
+
+model PurchaseOrder {
+  id             String                  @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  vendorId       String
+  vendor         Vendor                  @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  number         String
+  status         PurchaseOrderStatus     @default(DRAFT)
+  totalAmount    Decimal                 @db.Decimal(19, 4)
+  currency       String                  @default("USD")
+  idempotencyKey String                  @unique
+  requestedById  String
+  requestedBy    User                    @relation("PurchaseOrderRequestedBy", fields: [requestedById], references: [id], onDelete: Restrict)
+  approvedById   String?
+  approvedBy     User?                   @relation("PurchaseOrderApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  executedAt     DateTime?
+  notes          String?
+  lineItems      PurchaseOrderLineItem[]
+  approvalTokens ApprovalToken[]
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId])
+  @@index([workspaceId, status])
+  @@index([vendorId])
+}
+
+model PurchaseOrderLineItem {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItemId String
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Restrict)
+  quantity        Int
+  unitPrice       Decimal       @db.Decimal(19, 4)
+  lineTotal       Decimal       @db.Decimal(19, 4)
+  vendorQuoteId   String?
+  vendorQuote     VendorQuote?  @relation(fields: [vendorQuoteId], references: [id], onDelete: SetNull)
+  createdAt       DateTime      @default(now())
+
+  @@index([purchaseOrderId])
+  @@index([inventoryItemId])
+}
+
+model VendorQuote {
+  id              String                  @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  inventoryItemId String
+  inventoryItem   InventoryItem           @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  vendorId        String
+  vendor          Vendor                  @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  unitPrice       Decimal                 @db.Decimal(19, 4)
+  landedCost      Decimal                 @db.Decimal(19, 4)
+  currency        String                  @default("USD")
+  validUntil      DateTime?
+  source          String?
+  lineItems       PurchaseOrderLineItem[]
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@index([workspaceId])
+  @@index([inventoryItemId])
+  @@index([vendorId])
+}
+
+model ApiKey {
+  id             String          @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name           String
+  keyHash        String          @unique
+  keyPrefix      String
+  scopes         ApiKeyScope[]
+  lastUsedAt     DateTime?
+  expiresAt      DateTime?
+  revokedAt      DateTime?
+  createdById    String
+  createdBy      User            @relation("ApiKeyCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  agentAuditLogs AgentAuditLog[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([workspaceId])
+  @@index([keyPrefix])
+}
+
+model ApprovalToken {
+  id              String         @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  tokenHash       String         @unique
+  status          ApprovalStatus @default(PENDING)
+  expiresAt       DateTime
+  consumedAt      DateTime?
+  approvedById    String?
+  approvedBy      User?          @relation("ApprovalTokenApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([purchaseOrderId])
+  @@index([status, expiresAt])
+}
+
+model AgentAuditLog {
+  id             String              @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agentSessionId String
+  userId         String?
+  user           User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  apiKeyId       String?
+  apiKey         ApiKey?             @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  actionType     String
+  classification AuditClassification
+  payloadJson    Json
+  approvalStatus ApprovalStatus      @default(PENDING)
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime            @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, classification])
+  @@index([agentSessionId])
+  @@index([apiKeyId])
+}
