@@ -15,34 +15,6 @@ human approval backed by a cryptographically signed, single-use token.
 > (connector API routes + OpenAPI spec, dashboard UI, production hardening)
 > build on this foundation.
 
-## Architecture
-
-```
-                          ┌─────────────────────┐
-                          │   Meta Muse agent   │
-                          │  (REST / MCP tools) │
-                          └─────────┬───────────┘
-                                    │ Bearer opsf_ API key
-                                    │ (least-privilege scopes)
-                                    ▼
-┌──────────┐   ┌──────────────────────────────────────────────┐
-│  Browser │──▶│  Next.js 15 App Router (TypeScript strict)   │
-│  (human) │   │  ├─ /api/v1/connector/*  (agent endpoints)   │
-│          │   │  ├─ /dashboard             (approval UI)     │
-│          │   │  ├─ Auth.js v5 + Prisma adapter              │
-│          │   │  ├─ RBAC: ADMIN / APPROVER / VIEWER           │
-│          │   │  ├─ Zod validation on every payload          │
-│          │   │  └─ Redis fixed-window rate limiting         │
-└──────────┘   └──────┬───────────────────────┬───────────────┘
-                      │                       │
-            ┌─────────▼────────┐    ┌─────────▼────────┐
-            │  PostgreSQL 16   │    │  Redis 7 + BullMQ │
-            │  (Prisma 6)      │    │  (jobs: approval  │
-            │  Workspaces, POs,│    │   notifications,  │
-            │  audit log, keys │    │   vendor dispatch)│
-            └──────────────────┘    └───────────────────┘
-```
-
 ## Security model: READ vs SENSITIVE_WRITE
 
 Every agent action is classified and written to `AgentAuditLog`:
