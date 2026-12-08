@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Build output
+.next/
+out/
+build/
+dist/
+
+# Environment & secrets — NEVER commit real credentials
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Prisma
+prisma/migrations/**/migration.sql.lock
+
+# Misc
+.DS_Store
+*.log
+*.tsbuildinfo
+coverage/
+.vitest/
